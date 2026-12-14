@@ -1,0 +1,16 @@
+{
+  "dependencies": {
+    "font-awesome": "^4.7.0",
+    "tailwindcss": "^3.4.17",
+    "postcss": "8.5.35"
+  },
+  "name": "starlight-post",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "build": "node build.cjs",
+    "test": "node --test test-levels.cjs",
+    "mac": "sh desktop/build.sh",
+    "win": "python3 windows/build.py"
+  }
+}
