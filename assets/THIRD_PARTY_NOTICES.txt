@@ -1,10 +1,5 @@
-星光邮局 1.0.0
-原创场景、小兔邮差、物件与动物插画，配乐《风吹信笺》及交互音效随游戏本地提供。
-中文语音由 Kokoro-82M v1.0 的 zf_xiaoxiao 音色预先合成。运行时不包含语音模型。
-https://huggingface.co/hexgrad/Kokoro-82M
-https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX
+Tailwind CSS 3.4.17 — https://tailwindcss.com
 
-Tailwind CSS 3.4.17
 MIT License
 
 Copyright (c) Tailwind Labs, Inc.
@@ -27,7 +22,8 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-Font Awesome 4.7.0 CSS
+Font Awesome CSS 4.7.0 — https://fontawesome.com/v4/
+
 MIT License
 
 Copyright (c) Dave Gandy
@@ -50,9 +46,8 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-Font Awesome 4.7.0 font
-Copyright (c) 2012-2016 Dave Gandy
-https://fontawesome.com/v4/license/
+Font Awesome 4.7.0 Webfont — Copyright (c) Dave Gandy
+
 SIL OPEN FONT LICENSE
 
 Version 1.1 - 26 February 2007

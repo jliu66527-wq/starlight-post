@@ -1,670 +1,788 @@
-// 《星光邮局》由场景管理、题型交互、家长选项与输入控制组成。
 (() => {
-'use strict'
-const $ = (s,root=document) => root.querySelector(s)
-const $$ = (s,root=document) => [...root.querySelectorAll(s)]
-const world=$('#world'), screen=$('#screen'), modal=$('#modal'), effects=$('#effects')
-const friends=['squirrel','hedgehog','fox','bear','cat','owl']
-const names={apple:'苹果',pear:'梨',carrot:'胡萝卜',strawberry:'草莓',blueberry:'蓝莓',mushroom:'蘑菇',acorn:'橡果',leaf:'树叶',flower:'小花',star:'星星',moon:'月亮',cloud:'白云',sun:'太阳',fish:'小鱼',shell:'贝壳',bell:'铃铛',key:'钥匙',mail:'信封'}
-const lines=window.LINES
-const KEY='starlight-post-v1'
-const defaults={fx:true,music:true,voice:true,reduce:matchMedia('(prefers-reduced-motion: reduce)').matches,rest:true,mute:false}
-let data={prefs:{...defaults},wins:[],song:[],revision:0,reset:0},persistent=true
-function parseSave(str){
- try{
-  const raw=JSON.parse(str)
-  if(!raw||!Array.isArray(raw.wins))return null
-  const prefs={...defaults}
-  for(const k of Object.keys(defaults))if(typeof raw.prefs?.[k]==='boolean')prefs[k]=raw.prefs[k]
-  const wins=[...new Set(raw.wins.filter(n=>Number.isInteger(n)&&n>=0&&n<36))]
-  const song=(Array.isArray(raw.song)?raw.song:[]).filter(n=>Number.isInteger(n)&&n>=0&&n<5).slice(0,8)
-  return {prefs,wins,song,revision:Number(raw.revision)||0,reset:Number(raw.reset)||0}
- }catch{return null}
-}
-function readSave(){
- let browser
- try{browser=parseSave(localStorage.getItem(KEY))}catch{}
- const native=parseSave(window.desktopSave)
- return browser&&(!native||browser.revision>native.revision)?browser:native
-}
-data=readSave()||data
-const save=(mode='progress')=>{
- const remote=readSave()
- if(remote&&remote.revision>data.revision&&mode!=='reset'){
-  if(remote.reset>data.reset){
-   toast('进度已在另一个窗口清空，请重新打开游戏')
-   return
+  'use strict';
+  const {items, names, islands, letters, kinds} = PostWorld;
+  const sound = window.PostSound;
+  const bridge = window.StarPostNative;
+  const $ = (q, el=document) => el.querySelector(q);
+  const $$ = (q, el=document) => Array.from(el.querySelectorAll(q));
+  const view = $('#view'), stage = $('#stage'), overlay = $('#overlay');
+  const play = (name, n) => sound.play(name, n);
+  const key = 'starpost.game.1';
+  const defaults = () => ({progress:Array(9).fill(0), last:0, music:true, sfx:true, voice:true, slow:false, calm:matchMedia('(prefers-reduced-motion: reduce)').matches, muted:false});
+  function read() {
+    const result = defaults();
+    try {
+      const data = JSON.parse(localStorage.getItem(key));
+      if (data) {
+        for (const k of Object.keys(result)) if (typeof result[k]==='boolean' && typeof data[k]==='boolean') result[k]=data[k];
+        if (Number.isInteger(data.last) && letters[data.last]) result.last=data.last;
+        result.progress = result.progress.map((_,i) => [1,2,3].includes(data.progress?.[i]) ? data.progress[i] : 0);
+      }
+    } catch {}
+    return result;
   }
-  data.wins=[...new Set([...data.wins,...remote.wins])]
-  if(mode!=='song')data.song=remote.song
- }
- data.revision=Math.max(Date.now(),data.revision+1,(remote?.revision||0)+1)
- if(mode==='reset')data.reset=data.revision
- const raw=JSON.stringify(data)
- try{localStorage.setItem(KEY,raw);persistent=true}catch{persistent=false}
- try{
-  if(window.webkit?.messageHandlers?.saveGame){window.webkit.messageHandlers.saveGame.postMessage(raw);persistent=true;window.desktopSave=raw}
- }catch{}
- if(!persistent)toast('本次进度只能保留到关闭游戏前')
-}
-let page='home',dialog='',q=null,stage=0,index=0,state={},zoom=1,portrait=false,epoch=0,noticeTimer
-let fromAlbum='home',fromMusic='home',lastFocus,restSecs=0,prevPage='home'
-const pref=data.prefs
-function applyPrefs(){
- const {mute,music,voice,fx,reduce}=pref
- Sound.set({music:music&&!mute,voice:voice&&!mute,fx:fx&&!mute})
- world.classList.toggle('reduce',reduce)
-}
-const icon=id=>`<i class="fa fa-${id}" aria-hidden="true"></i>`
-const btn=(a,label,cls,body,params='')=>`<button type="button" data-a="${a}" aria-label="${label}" class="${cls}" ${params}>${body}</button>`
-const round=(a,label,id)=>btn(a,label,'roundBtn',icon(id))
-const back=(a,label='返回')=>btn(a,label,'backBtn',icon('chevron-left')+label)
-const mainBtn=(a,label,id='play',cls='gold',params='')=>btn(a,label,cls,icon(id)+label,params)
-const diamond=(x,y,w,d)=>`<i class="diamond" style="left:${x}px;top:${y}px;width:${w}px;height:${w*1.28}px;animation-delay:-${d}s"></i>`
-const toolbar=(left='',right='')=>`<div class="topbar"><div class="toolset">${left}</div><div class="toolset">${right}${round('mute',pref.mute?'打开声音':'静音',pref.mute?'volume-off':'volume-up')}${round('settings','设置','cog')}</div></div>`
-const has=n=>data.wins.includes(n)
-const count=s=>STOPS[s].levels.reduce((n,_,j)=>n+Number(has(s*6+j)),0)
-const complete=s=>count(s)===6
-const nextUnfinished=()=>Array.from({length:36},(_,i)=>i).find(i=>!has(i))??36
-const unlocked=s=>s*6<=nextUnfinished()||count(s)>0
-const locationOf=id=>({s:Math.floor(id/6),i:id%6})
-const progress=()=>`<span class="counter">${icon('star')}${data.wins.length} / 36</span>`
-function toast(text){
- let t=$('#toast');clearTimeout(noticeTimer);t.textContent=text;t.hidden=false
- noticeTimer=setTimeout(()=>t.hidden=true,2400)
-}
-function resize(){
- let w=innerWidth,h=innerHeight
- portrait=w/h<.94
- let width=portrait?900:1600,height=portrait?1500:900
- zoom=Math.min(w/width,h/height)
- world.classList.toggle('portrait',portrait)
- world.style.cssText=`width:${width}px;height:${height}px;transform:translate(-50%,-50%) scale(${zoom});--vw:${Math.ceil(w/zoom)+3}px;--vh:${Math.ceil(h/zoom)+3}px`
-}
-window.addEventListener('resize',resize)
-function lights(){
- let arr=[]
- for(let i=0;i<68;i++){
-  let s=Math.random()*5+2
-  arr.push(`<i style="left:${Math.random()*94}%;top:${Math.random()*96}%;width:${s}px;height:${s}px;animation-delay:-${Math.random()*13}s;animation-duration:${Math.random()*6+5}s"></i>`)
- }
- $('#lights').innerHTML=arr.join('')
-}
-function burst(ref,n=24,rad=175){
- if(pref.reduce||!ref)return
- let a=ref.getBoundingClientRect(),b=world.getBoundingClientRect()
- for(let i=0;i<n;i++){
-  const ang=i*2*Math.PI/n,r=(.39+Math.random()*.68)*rad,s=15+Math.random()*24
-  let el=document.createElement('i')
-  el.className='particle fa fa-star'
-  el.style.cssText=`left:${(a.left+a.width/2-b.left)/zoom-s/2}px;top:${(a.top+a.height/2-b.top)/zoom-s/2}px;font-size:${s}px;--tx:${Math.cos(ang)*r}px;--ty:${Math.sin(ang)*r}px;--tr:${Math.random()*600}deg;animation-delay:${Math.random()*.18}s;color:${['#ffb339','#ffef77','#fdf6d9','#ff9361'][i%4]}`
-  effects.append(el);setTimeout(()=>el.remove(),1300)
- }
-}
-// 切换场景或关卡时，只接受当前轮次的异步结果。
-function after(ms,fn){const owner=epoch;return setTimeout(()=>{if(owner===epoch)fn()},ms)}
-function change(to){
- epoch++;prevPage=page;page=to;q=null;state={}
- Sound.hush();Sound.scene(to==='compose'?'play':to==='album'?'map':to==='read'?'win':to)
- modal.hidden=true;modal.innerHTML='';dialog='';screen.inert=false;screen.innerHTML=''
- effects.replaceChildren();world.dataset.page=to;$('#toast').hidden=true
-}
-function paint(html){
- screen.classList.remove('demonstrating');screen.innerHTML=html
- screen.classList.remove('enter');void screen.offsetWidth;screen.classList.add('enter')
-}
-const talk=t=>Sound.speak(typeof t==='number'?lines[t]:t)
-function home(){
- change('home')
- const label=data.wins.length===36?'重游森林':data.wins.length?'继续冒险':'开始冒险'
- paint(`${toolbar()}
- <div class="home-logo" role="img" aria-label="星光邮局"><div class="wings"></div><div class="logo"></div>
- ${diamond(158,61,28,1)}${diamond(535,43,21,2.5)}${diamond(119,322,19,.6)}${diamond(578,347,25,1.9)}</div>
- <div class="home-buttons">
- ${mainBtn('start',label,'play','gold mainCTA')}
- <div class="home-second">${mainBtn('album','邮票册','book','glassBtn')}${mainBtn('music','音乐信','music','glassBtn')}</div></div>
- <div class="home-hero"><div class="hero-shadow"></div>
- ${btn('map','查看邮路地图','letterbox hero-box','')}
- ${btn('greet','小兔邮差打招呼','hero-rabbit','<span class="bunny"></span>')}
- ${diamond(101,108,33,1.1)}${diamond(433,71,23,3.1)}${diamond(18,454,32,.7)}${diamond(678,563,20,2)}</div>
- ${mainBtn('parents','家长角','heart','parentBtn')}`)
-}
-function map(){
- change('map')
- const path='M221 614 C384 637 299 350 475 356 S567 606 744 605 S840 299 995 317 S1107 567 1242 570 S1474 489 1406 247'
- const coords=[[221,614],[475,356],[744,605],[995,317],[1242,570],[1406,247]]
- const small=[[218,1177],[640,1070],[251,803],[644,692],[254,421],[635,294]]
- let current=Math.floor(nextUnfinished()/6)
- paint(`${toolbar(back('home','首页'),progress())}<h1 class="map-heading">森林邮路</h1>
- ${[path,'M218 1177 C564 1296 647 1183 640 1070 C628 848 275 1047 251 803 C232 626 644 908 644 692 C644 491 254 612 254 421 C254 282 537 472 635 294'].map((d,i)=>`<svg class="route route${i}" aria-hidden="true"><path d="${d}" fill="none" stroke="#51382373" stroke-width="35" stroke-linecap="round"/><path d="${d}" fill="none" stroke="#ffda75" stroke-width="12" stroke-dasharray="8 23" stroke-linecap="round"/></svg>`).join('')}
- ${STOPS.map((stop,s)=>{
-   let open=unlocked(s),here=s===current
-   let [x,y]=coords[s],[a,b]=small[s]
-   return btn('stop',stop.name+(open?'':' 未解锁'),'stop '+(open?(here?'current':''):'locked'),
-    `<div class="medal">${sticker(friends[s])}<span class="pin ${complete(s)?'done':here?'here':''}">${complete(s)?icon('check'):!open?icon('lock'):s+1}</span></div><span class="tag">${stop.name}</span>`,
-    `data-v="${s}" style="left:${x}px;top:${y}px;--mx:${a}px;--my:${b}px"`)
- }).join('')}
- <div class="map-album">${mainBtn('album','邮票册','book','glassBtn')}${current<6?mainBtn('resume',data.wins.length?'继续送信':'去送信','paper-plane'):mainBtn('party','点灯会','star')}</div>`)
- if(current<6)talk(1)
-}
-function album(){
- if(page!=='read'||state.celebration)fromAlbum=page
- change('album')
- paint(`${toolbar(back('returnAlbum'))}
- <section class="sheet paper album"><h2>我的邮票册</h2>
- <div class="stamp-grid">${STOPS.map((stop,s)=>btn('letter',stop.friend+'的回信','stamp',
- `${sticker(friends[s])}${complete(s)?'':icon('lock')}<strong>${complete(s)?stop.name:count(s)+' / 6'}</strong>`,`style="--tilt:${s%2?3:-3}deg" data-v="${s}" ${complete(s)?'':'disabled'}`)).join('')}</div>
- <div class="row">${data.wins.length===36?mainBtn('party','点灯会','star'):mainBtn('map','去送信','paper-plane')}</div></section>`)
- talk(15)
-}
-function letter(s,revisit=false){
- stage=s;change('read');state.revisit=revisit
- let t=STOPS[s]
- paint(`${toolbar(back(revisit?'album':'map',revisit?'邮票册':'邮路地图'))}
- <article class="sheet paper letter"><div class="award">${sticker(friends[s])}</div>
- <h2>${t.friend}的回信${btn('retell','再听一次','say',icon('volume-up'))}</h2><p>${t.letter}</p>
- <div class="row">${revisit?mainBtn('album','回到邮票册','book'):data.wins.length===36?mainBtn('party','参加点灯会','star'):mainBtn('map','下一站','arrow-right')}</div></article>`)
- if(!revisit){
-  Sound.sfx('stamp');burst($('.award'),28,290)
-  $('.award').classList.add('postage')
-  const owner=epoch
-  talk(32+s).then(()=>{if(owner===epoch&&!dialog&&!state.reading)talk(t.letter)})
- }else talk(t.letter)
-}
-function party(){
- change('read');state.celebration=true
- paint(`${toolbar(back('home','首页'))}<section class="sheet paper"><div class="party">${friends.map(id=>sticker(id)).join('')}</div><h2>星光点灯会</h2><p>六封信都送到了！<br>谢谢你，小邮差！</p><div class="row">${mainBtn('album','邮票册','book','aqua')}${mainBtn('music','写封音乐信','music')}</div></section>`)
- Sound.sfx('win');talk(11)
- for(let j=0;j<5;j++)after(j*470,()=>burst($$('.party svg')[j%2?4:1],31,326))
-}
-function openPanel(type,body,wide=false){
- if(!dialog)lastFocus=document.activeElement
- dialog=type;screen.inert=true;modal.hidden=false
- modal.dataset.type=type;modal.innerHTML=`<div class="sheet paper ${wide?'wide':''}" role="dialog" aria-modal="true" aria-label="${type==='settings'?'设置':'小兔邮差'}">${btn('close','关闭','tiny close',icon('times'))}${body}</div>`
- Sound.hush()
-}
-function closePanel(){
- dialog='';modal.hidden=true;modal.innerHTML='';screen.inert=false
- Sound.hush()
- if(lastFocus?.isConnected&&lastFocus!==document.body)lastFocus.focus({preventScroll:true})
- if(state.needsReplay)runNotes()
-}
-const canFull=()=>window.webkit?.messageHandlers?.fullscreen||document.fullscreenEnabled||document.webkitFullscreenEnabled
-const isFull=()=>document.fullscreenElement||document.webkitFullscreenElement||window.desktopFullscreen
-function settings(){
- let rows=[['voice','volume-up','语音提示'],['music','music','背景音乐'],['fx','bell','游戏音效'],['reduce','leaf','减少动画'],['rest','clock-o','每 15 分钟提醒休息']]
- openPanel('settings',`<h2>游戏设置</h2>${rows.map(([key,id,label])=>btn('switch',label,'prefRow',`<span>${icon(id)} ${label}</span><span class="switch"></span>`,`data-v="${key}" role="switch" aria-checked="${pref[key]}"`)).join('')}
- ${canFull()?mainBtn('full',isFull()?'退出全屏':'进入全屏',isFull()?'compress':'expand','prefRow'):''}
- <div class="row">${mainBtn('close','好啦','check')}</div>`)
-}
-function parents(){
- openPanel('parents',`<h2>家长角</h2><div class="guide-text">
- <p><b>一起玩一站</b>　每站 6 道小题，送完一封信就可以休息。小喇叭能重听题目，小灯泡会给提示。</p>
- <p><b>换孩子出题</b>　在「音乐信」里编一段旋律，交给对方接唱。先从两个音开始，再慢慢加长。</p>
- <p><b>陪他讲出来</b>　可以问“你是怎么发现的？”或“如果换个顺序会怎样？”答错不扣星星。</p>
- <p><b>本机进度</b>　已点亮 ${data.wins.length} 颗星，收集 ${friends.filter((_,i)=>complete(i)).length} 枚邮票。只保存在当前设备上。</p>
- </div><div class="row">${mainBtn('resetAsk','清除进度','trash-o','glassBtn')}${mainBtn('select','自由选关','th-large')}</div>`,true)
-}
-function select(){
- openPanel('select',`<h2>自由选关</h2><div class="selector">${STOPS.map((stop,s)=>`<section><strong>${stop.name}</strong>${stop.levels.map((lv,i)=>btn('level',lv.title,has(s*6+i)?'achieved':'',lv.title,`data-v="${s*6+i}"`)).join('')}</section>`).join('')}</div><div class="row">${mainBtn('parents','返回家长角','chevron-left','aqua mini')}</div>`,true)
-}
-function askReset(){
- openPanel('resetAsk',`<h2>清除进度？</h2><p>星星、邮票和音乐信都会清空。<br>长按两秒才能确认。</p><div class="row">${mainBtn('close','保留','heart')}${mainBtn('reset','长按清除','trash-o','glassBtn reset')}</div>`)
-}
-function rest(){
- restSecs=0;openPanel('rest',`<div class="award">${sticker('moon')}</div><h2>眼睛休息一下吧</h2><p>抬头看看远处，伸个懒腰。</p><div class="row">${mainBtn('home','回首页','home','aqua')}${mainBtn('close','继续','play')}</div>`)
- talk(14)
-}
-setInterval(()=>{if(!document.hidden&&!dialog&&['play','compose'].includes(page)&&pref.rest&&++restSecs>=900&&!state.demo)rest()},1000)
-function shuffle(ids){
- const list=ids.slice()
- for(let i=list.length-1;i>0;i--){let j=Math.floor(Math.random()*(i+1));[list[i],list[j]]=[list[j],list[i]]}
- return list
-}
-function startStation(id){
- if(id>=36)return map()
- if(id%6!==0||count(id/6)>0)return play(id)
- stage=id/6;change('intro')
- const t=STOPS[stage]
- paint(`${toolbar(back('map','邮路地图'))}
- <section class="sheet paper prologue">
- <div class="mail-route"><div class="bunny"></div>
- <div class="parcel">${sticker('mail')}</div><div class="welcomeFriend">${sticker(friends[stage])}</div></div>
- <h2>${t.name}${btn('brief','再听一遍','say',icon('volume-up'))}</h2>
- <p>${lines[26+stage]}</p><div class="row">${mainBtn('depart','出发','paper-plane')}</div>
- </section>`)
- talk(26+stage)
-}
-function play(id){
- if(id>=36||id<0)return map()
- change('play')
- ;({s:stage,i:index}=locationOf(id))
- const t=STOPS[stage]
- q=t.levels[index]
- state={mistakes:0,seq:[],pos:q.start,trail:new Set(),help:false,open:[],found:new Set(),deck:q.pairs?shuffle([...q.pairs,...q.pairs]):[]}
- paint(`${toolbar(back('map','邮路地图'))}
- <div class="task-header"><h2>${q.title}</h2><div class="stars">${t.levels.map((lv,i)=>{
-   const here=index===i
-   return btn('jump',lv.title,here?'now':has(stage*6+i)?'earned':'',icon(here?'star-o':'star'),`data-v="${i}" ${has(stage*6+i)||here?'':'disabled'}`)
- }).join('')}</div></div>
- <section class="paper board ${q.kind==="pairs"?"matching":q.kind}">
- <div class="prompt">${btn('repeat','再听一次','say',icon('volume-up'))}<span aria-live="polite">${q.say}</span>${btn('hint','提示','hint',icon('lightbulb-o'))}</div>
- <div class="task-space"></div></section>
- <footer class="task-footer"><div class="recipient">${sticker(friends[stage])}<span>${t.name} · ${index+1} / 6</span></div>
- ${mainBtn('again','重新试试','repeat','glassBtn')}</footer>`)
- const area=$('.task-space')
- if(q.kind==='pairs'){
-  area.innerHTML=`<div class="pairs" style="--cols:${q.pairs.length}">${state.deck.map((v,i)=>btn('flip','翻开第'+(i+1)+'张牌','card covered','',`data-v="${i}"`)).join('')}</div>`
- }else if(q.kind==='path'){
-  area.innerHTML=`<div class="pathWrap"><div class="gridway" style="--n:${q.n}"></div><div class="dpad">${['','up','','left','center','right','','down',''].map(d=>d==='center'?`<span class="middle">${icon('compass')}</span>`:d?btn('move',dirLabels[d],'direction',icon('arrow-'+d),`data-v="${d}"`):'<span></span>').join('')}</div></div>`
-  grid()
- }else if(q.kind==='echo'){
-  area.innerHTML=`<div class="turn" aria-live="polite"></div>${garden()}<div class="dots"></div>`
-  runNotes(q.say);return
- }else{
-  const slots=q.kind==='pattern'?`<div class="sequence">${q.row.map(v=>`<div class="slot ${v?'':'missing'}">${v?sticker(v):'?'}</div>`).join('')}</div>`:''
-  area.innerHTML=`${slots}${q.seq?'<div class="dots"></div>':''}<div class="row choices" style="--count:${q.options.length}">${q.options.map(v=>btn('choose',names[v],'choice '+(slots?'':'large'),sticker(v),`data-v="${v}"`)).join('')}</div>`
-  if(q.seq)dots()
- }
- talk(q.say)
- if(id===0)after(7100,()=>{if(!dialog&&!state.help&&!state.done&&!state.mistakes)talk(38)})
-}
-function setPrompt(text,help=false){
- const el=$('.prompt span');if(!el)return
- el.textContent=text;el.parentNode.classList.toggle('voiceHint',help)
-}
-function clearGuide(){$$('.guide').forEach(el=>el.classList.remove('guide'))}
-const highlight=el=>el?.classList.add('guide')
-function showHint(audio=true){
- if(state.done||state.locked||state.demo||!q)return
- state.help=true;clearGuide()
- let clue=q.hint
- if(q.kind==='pairs'){
-  const i=state.open[0]??state.deck.findIndex((v,i)=>!state.found.has(i))
-  const j=state.deck.findIndex((v,j)=>v===state.deck[i]&&j!==i)
-  if(!state.open.length)highlight($$('.card')[i])
-  highlight($$('.card')[j])
- }else if(q.kind==='path'){
-  const d=nextStep()
-  clue=lines[18];highlight($(`[data-a=move][data-v=${d}]`))
-  highlight($$('.tile')[neighbor(state.pos,d)])
- }else if(q.kind==='echo'){
-  if(!state.demo)highlight($$('.blossom')[q.seq[state.seq.length]])
- }else{
-  highlight($(`[data-a=choose][data-v=${q.answer??q.seq[state.seq.length]}]`))
- }
- setPrompt(clue,true);if(audio){Sound.sfx('hint');talk(clue)}
-}
-function wrong(el,msg=6){
- el?.classList.remove('oops')
- if(el){void el.offsetWidth;el.classList.add('oops');after(430,()=>el.classList.remove('oops'))}
- Sound.sfx('wrong');state.mistakes++
- if(state.mistakes>=2&&q&&!state.demo&&!state.locked)showHint()
- else talk(msg)
-}
-function won(el){
- if(state.done)return
- state.done=true;state.demo=false;clearGuide()
- const id=stage*6+index,was=complete(stage)
- if(!has(id)){data.wins.push(id);save()}
- state.newStamp=!was&&complete(stage)
- const end=state.newStamp||(complete(stage)&&index===5)
- document.querySelector('.stars .now').innerHTML=icon('star')
- $('.stars .now').className='earned'
- $('.board').classList.add('ok')
- setPrompt(end?'信送到啦，收到了回信！':'太棒啦，星星亮起来了！',true)
- $$('.task-space button,.prompt button').forEach(b=>b.disabled=true)
- Sound.sfx(end?'win':'right')
- burst(el||$('.task-space'),28,257)
- talk(end?10:9)
- let right=end?mainBtn('take','拆开回信','envelope-open'):mainBtn('next','下一关','arrow-right')
- $('.task-footer').innerHTML=`<div class="recipient">${icon('star')} <span>已点亮 ${data.wins.length} 颗星</span></div><div class="row">${mainBtn('again','再玩一次','repeat','glassBtn')}${right}</div>`
- if(document.body.classList.contains('keyboard'))$('.task-footer .gold').focus()
- after(5400,()=>{if(!dialog&&!document.hidden){talk(end?41:40);$('.task-footer .gold')?.classList.add('guide')}})
-}
-function choose(id,el){
- if(state.done||state.locked||el.disabled)return
- let correct=q.answer??q.seq[state.seq.length]
- if(id!==correct)return wrong(el)
- clearGuide();el.classList.add('selected')
- if(q.kind==='order'){
-  state.seq.push(id);el.disabled=true
-  el.insertAdjacentHTML('beforeend',`<span class="pick-num">${state.seq.length}</span>`)
-  dots()
-  if(state.seq.length<q.seq.length){Sound.sfx('right');burst(el,9,93);if(state.help)showHint(false);return}
- }
- if(q.kind==='pattern'){
-  const slot=$('.missing');slot.className='slot reveal';slot.innerHTML=sticker(id)
- }
- won(el)
-}
-function flip(i,el){
- if(state.done||state.locked||state.open.includes(i)||state.found.has(i))return
- state.open.push(i);el.innerHTML=sticker(state.deck[i]);el.classList.remove('covered')
- el.setAttribute('aria-label',names[state.deck[i]])
- Sound.sfx('open')
- if(state.open.length<2){if(state.help)showHint(false);return}
- const [a,b]=state.open,cards=$$('.card');clearGuide()
- if(state.deck[a]===state.deck[b]){
-  state.open.forEach(j=>{cards[j].classList.add('found');cards[j].disabled=true;state.found.add(j)})
-  state.open=[];state.help=false;state.mistakes=0
-  if(state.found.size===cards.length)return won(el)
-  Sound.sfx('right');burst(el,11,150);setPrompt(q.say);return
- }
- state.locked=true;state.mistakes++;Sound.sfx('wrong')
- after(1160,()=>{
-  for(let j of [a,b]){
-   cards[j].classList.add('covered');cards[j].innerHTML=''
-   cards[j].setAttribute('aria-label','翻开第'+(j+1)+'张牌')
+  let user = read();
+  let screen = 'home', modal = '', run = null, from = 'home', dispose = null, albumPage = 0;
+  let lesson = 0, part = 0, memoryTimer, narratorTimer, toastTimer, talkToken = 0;
+  let lastFocus, storageWarned = false, lastPress = 0;
+  const waits = new Set();
+  function later(fn,ms) {
+    const id = setTimeout(()=>{ waits.delete(id);fn(); },ms);
+    waits.add(id);
+    return id;
   }
-  state.open=[];state.locked=false
-  if(state.mistakes>=3||state.help)showHint(false)
- })
-}
-const dirLabels={left:'向左',right:'向右',up:'向上',down:'向下'}
-function neighbor(v,d){
- if((d==='right'&&v%q.n===q.n-1)||(d==='left'&&v%q.n===0))return -1
- const i=v+({up:-q.n,down:q.n,right:1,left:-1})[d]
- return i>=0&&i<q.n*q.n&&!q.rocks.includes(i)?i:-1
-}
-// 从兔子的实时位置广度优先搜索，用最短路的第一步提示方向。
-function nextStep(){
- let queue=[[state.pos,null]],seen=new Set([state.pos])
- for(let [v,first] of queue){
-  for(let d of Object.keys(dirLabels)){
-   let n=neighbor(v,d);if(n<0||seen.has(n))continue
-   if(n===q.goal)return first||d
-   queue.push([n,first||d]);seen.add(n)
+  function stopWaits() {
+    waits.forEach(clearTimeout);
+    waits.clear();
+    clearTimeout(memoryTimer);
   }
- }
-}
-function grid(){
- const rock='<svg viewBox="0 0 100 100"><ellipse cx="50" cy="76" rx="46" ry="14" fill="#548051"/><path d="M8 75L17 42 38 21 72 24 93 54 88 79 48 85Z" fill="#8999a2" stroke="#445666" stroke-width="5" stroke-linejoin="round"/><path d="M14 70L22 44 42 26 70 29 79 40 37 43Z" fill="#c9d3d0"/><path d="M48 80L73 45 90 56 85 75Z" fill="#60757e"/></svg>'
- $('.gridway').innerHTML=Array.from({length:q.n**2},(_,i)=>{
-  let taken=q.rocks.includes(i),dest=i===q.goal,here=i===state.pos
-  let cls=taken?'rock':dest?'goal':state.trail.has(i)&&!here?'trail':''
-  return `<div data-cell="${i}" class="tile ${cls}">${here?'<span class="bunny reveal"></span>':taken?rock:dest?sticker('mail'):''}</div>`
- }).join('')
-}
-function move(d){
- if(state.done||q?.kind!=='path')return
- const next=neighbor(state.pos,d)
- if(next<0)return wrong($('.gridway'),16)
- clearGuide();state.trail.add(state.pos);state.pos=next;grid();Sound.sfx('tap')
- if(next===q.goal)won($('.tile.goal'));else if(state.help)showHint(false)
-}
-const colors=['#ff7467','#ffab3c','#90cd55','#45b8da','#bb8be5']
-const flowerNames=['小红花','小橙花','小绿花','小蓝花','小紫花']
-function garden(){
- return '<div class="garden">'+colors.map((color,i)=>btn('note',flowerNames[i],'blossom',`
- <svg viewBox="0 0 180 216" aria-hidden="true">
- <path d="M90 120Q83 162 90 207" fill="none" stroke="#41805b" stroke-width="13"/>
- <path d="M88 205Q46 208 27 169Q66 164 88 205M92 200Q102 160 150 161Q143 197 92 200" fill="#87c658" stroke="#477649" stroke-width="5" stroke-linejoin="round"/>
- <g class="petals">${[0,1].map(k=>Array.from({length:7},(_,n)=>`<ellipse transform="rotate(${n*360/7} 90 86)" cx="90" cy="38" rx="${k?29:32}" ry="${k?33:36}" fill="${k?color:'#864127'}"/>`).join('')).join('')}
- ${Array.from({length:7},(_,n)=>`<ellipse transform="rotate(${n*360/7} 90 86)" cx="81" cy="19" rx="8" ry="5" fill="#ffffff78"/>`).join('')}
- <circle cx="90" cy="86" r="44" fill="#ffe081" stroke="#9e5122" stroke-width="5"/>
- <ellipse cx="63" cy="96" rx="9" ry="6" fill="#f58b57"/><ellipse cx="117" cy="96" rx="9" ry="6" fill="#f58b57"/>
- <g fill="#592b22"><ellipse cx="73" cy="82" rx="5" ry="7"/><ellipse cx="107" cy="82" rx="5" ry="7"/></g>
- <path class="mouth" d="M81 95Q90 111 99 95" fill="none" stroke="#653325" stroke-width="5" stroke-linecap="round"/></g></svg>
- <span class="note" style="color:${color}">${icon('music')}</span>`,`data-v="${i}"`)).join('')+'</div>'
-}
-function dots(){
- const seq=q?.seq||state.song
- $('.dots').innerHTML=seq.map((_,i)=>`<span class="dot ${i<state.seq.length?'filled':''}">${i<state.seq.length?icon('check'):''}</span>`).join('')
-}
-function lightNote(i){
- const flower=$$('.blossom')[i]
- if(!flower)return
- Sound.note(i);flower.classList.add('lit')
- clearTimeout(flower.timeout)
- flower.timeout=after(487,()=>flower.classList.remove('lit'))
-}
-async function runNotes(intro){
- if(state.done)return
- const own=epoch,turn=state.turn=(state.turn||0)+1
- state.needsReplay=false;state.demo=true;state.seq=[];clearGuide()
- screen.classList.add('demonstrating')
- $$('.hint,[data-a=undo],[data-a=listen]').forEach(b=>b.disabled=true)
- $$('.blossom,.musicNotes .dot').forEach(b=>b.classList.remove('lit'))
- if(q||state.challenge)dots()
- const seq=q?.seq||state.song
- let label=$('.turn')
- if(label)label.textContent='先听一听，看看花朵'
- const active=()=>epoch===own&&state.turn===turn
- const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms))
- if(intro)await talk(intro);else Sound.hush()
- await pause(370)
- for(let i=0;i<seq.length;i++){
-  if(!active())return
-  if(dialog||document.hidden){state.needsReplay=true;return}
-  lightNote(seq[i]);let dot=$$('.musicNotes .dot')[i];dot?.classList.add('lit')
-  await pause(840);dot?.classList.remove('lit')
- }
- if(!active())return
- if(dialog||document.hidden){state.needsReplay=true;return}
- state.demo=false
- screen.classList.remove('demonstrating')
- $$('.hint,[data-a=undo],[data-a=listen]').forEach(b=>b.disabled=false)
- if(q||state.challenge){
-  label.textContent=lines[3];talk(3)
-  if(state.help)highlight($$('.blossom')[seq[0]])
- }
-}
-function note(i,el){
- if(state.done||state.demo)return
- if(!q&&!state.challenge){
-  if(state.song.length>=8)return toast('已经写了 8 个音，听听看吧！')
-  Sound.hush();lightNote(i);state.song.push(i);data.song=state.song;songDots();save('song')
-  if(state.song.length===8)after(450,()=>{if(!state.challenge&&!state.demo&&state.song.length===8)talk(23)})
-  return
- }
- const seq=q?.seq||state.song
- if(seq[state.seq.length]!==i){
-  wrong(el);if(!q&&state.mistakes>1)highlight($$('.blossom')[seq[state.seq.length]])
-  return
- }
- clearGuide();lightNote(i);state.seq.push(i);dots()
- if(state.seq.length<seq.length){
-  if(state.help)highlight($$('.blossom')[seq[state.seq.length]])
-  return
- }
- if(q)return won(el)
- state.done=true;Sound.sfx('win');talk(24);burst(el,30,215)
- $('.turn').textContent='你会唱这封信啦！'
- $('.music-row').innerHTML=mainBtn('fresh','再写一封','pencil','aqua')+mainBtn('challenge','再接唱一次','repeat')
-}
-function compose(challenge=false,fresh=false){
- if(page!=='compose')fromMusic=page
- change('compose');state={song:fresh?[]:[...data.song],challenge,seq:[],mistakes:0}
- const prompt=challenge?'听完旋律，按顺序点花朵。':'点花朵，写一封会唱歌的信！'
- paint(`${toolbar(back('exitMusic'))}<h1 class="heading">${challenge?'接唱音乐信':'我的音乐信'}</h1>
- <section class="board paper composer"><div class="prompt">${btn('repeat','再听一次','say',icon('volume-up'))}<span>${prompt}</span></div>
- <div class="task-space">
- ${challenge?'<div class="turn"></div><div class="dots"></div>':'<div class="dots musicNotes"></div>'}${garden()}
- <div class="row music-row">${challenge?mainBtn('edit','返回编曲','pencil','aqua')+mainBtn('listen','再听一次','repeat'):mainBtn('fresh','重写','pencil','glassBtn')+mainBtn('undo','撤销','undo','glassBtn')+mainBtn('listen','试听','play','aqua')+mainBtn('challenge','交给对方接唱','paper-plane')}</div>
- </div></section>`)
- if(challenge)runNotes(lines[22]);else{songDots();talk(21)}
-}
-function songDots(){
- $('.musicNotes').innerHTML=Array.from({length:8},(_,j)=>{
-   let v=state.song[j]
-   return v==null?'<span class="dot"></span>':`<span class="dot filled" style="background:${colors[v]}">${icon('music')}</span>`
- }).join('')
- $$('.music-row button').forEach(b=>b.disabled=!state.song.length)
-}
-const whereBack=from=>from==='map'?map():from==='read'?party():home()
-function sayAgain(){
- if(q?.kind==='echo'&&!state.done){setPrompt(q.say);return runNotes(q.say)}
- if(page==='compose'){
-   if(!state.done&&state.challenge)return runNotes(lines[25])
-   return talk(state.done?24:21)
- }
- if(q){setPrompt(q.say);talk(q.say)}
-}
-function refreshMute(){
- const b=$('[data-a=mute]')
- if(b){b.innerHTML=icon(pref.mute?'volume-off':'volume-up');b.setAttribute('aria-label',pref.mute?'打开声音':'静音')}
-}
-async function full(){
- try{
-  const native=window.webkit?.messageHandlers?.fullscreen
-  if(native)native.postMessage('toggle')
-  else if(isFull())await (document.exitFullscreen||document.webkitExitFullscreen).call(document)
-  else await (document.documentElement.requestFullscreen||document.documentElement.webkitRequestFullscreen).call(document.documentElement)
- }catch{toast('此窗口不支持全屏')}
-}
-for(let event of ['fullscreenchange','webkitfullscreenchange','desktopfullscreenchange']){
- window.addEventListener(event,()=>{resize();if(dialog==='settings')settings()})
-}
-function activate(a,v,b){
- const n=Number(v)
- if(['repeat','retell','brief'].includes(a)&&(pref.mute||!pref.voice)){
-  pref.mute=false;pref.voice=true;applyPrefs();refreshMute();save()
- }
- if(['listen','challenge'].includes(a)&&(pref.mute||!pref.fx))toast('声音已关闭，可以看花朵的亮光')
- if(!['note','choose','flip','move','reset','mute','switch'].includes(a))Sound.sfx('tap')
- switch(a){
-  case 'start': return data.wins.length===36?map():startStation(nextUnfinished())
-  case 'depart':return play(stage*6)
-  case 'brief':return talk(26+stage)
-  case 'resume':return startStation(nextUnfinished())
-  case 'map':return map()
-  case 'home':return home()
-  case 'stop':{
-   if(!unlocked(n)){Sound.sfx('hint');talk(1);toast('先给'+STOPS[Math.floor(nextUnfinished()/6)].friend+'送信吧！');return}
-   const j=STOPS[n].levels.findIndex((_,i)=>!has(n*6+i));return startStation(n*6+Math.max(0,j))
+  const shuffle = arr => {
+    const r = [...arr];
+    for (let i=r.length-1; i>0; --i) {
+      const j = Math.floor(Math.random()*(i+1));
+      [r[i],r[j]] = [r[j],r[i]];
+    }
+    return r;
+  };
+  const earned = () => user.progress.flatMap((v,i)=>v===3?[i]:[]);
+  const next = () => user.progress.findIndex(n=>n<3);
+  const resume = () => user.progress[user.last] < 3 ? user.last : Math.max(0,next());
+  const icon = n => '<i aria-hidden="true" class="fa fa-'+n+'"></i>';
+  const btn = (act, content, cls='', label='', value='') =>
+    `<button type="button" class="${cls}" data-act="${act}" data-v="${value}" ${label?'aria-label="'+label+'"':''}>${content}</button>`;
+  const round = (act,ic,title) => btn(act,icon(ic),'round',title);
+  const tag = (text,cls='') => `<span class="tag ${cls}">${text}</span>`;
+  const pic = (n,px,animal=false) => {
+    const count=animal?3:4;
+    const x=n%count, y=Math.floor(n/count);
+    const posX=animal?[0,49,100][x]:x*100/3;
+    const posY=animal?[0,48.3,100][y]:y*100/3;
+    return `<span role="img" aria-label="${(animal?names:items)[n]}" class="sprite ${animal?'friend':'item'} sprite-${n}" style="width:${px}px;height:${px}px;background-position:${posX}% ${posY}%"></span>`;
+  };
+  const friend = (n,px) => pic(n,px,true);
+  const item = (n,px) => pic(n,px);
+  const stamp = (n, size=155, locked=false) =>
+    `<span class="stamp shade-${n%3} ${locked?'pale':''}" style="font-size:${size}px"><span>${friend(n,size*.82)}</span>${locked?'':icon('check-circle')}</span>`;
+  function save() {
+    try {localStorage.setItem(key, JSON.stringify(user));}
+    catch { if (!storageWarned) {toast('无法存档，本次仍可继续玩。');storageWarned=true;} }
   }
-  case 'level':return play(n)
-  case 'jump':return play(stage*6+n)
-  case 'again':return play(stage*6+index)
-  case 'next':return play(stage*6+(index===5?STOPS[stage].levels.findIndex((_,i)=>!has(stage*6+i)):index+1))
-  case 'take':return letter(stage)
-  case 'album':return album()
-  case 'returnAlbum':return whereBack(fromAlbum)
-  case 'letter':return letter(n,true)
-  case 'retell':state.reading=true;return talk(STOPS[stage].letter)
-  case 'party':return party()
-  case 'parents':return parents()
-  case 'select':return select()
-  case 'resetAsk':return askReset()
-  case 'settings':return settings()
-  case 'full':return full()
-  case 'switch':
-   pref[v]=!pref[v];if(pref[v]&&['music','voice','fx'].includes(v))pref.mute=false
-   if(v==='rest')restSecs=0
-   applyPrefs();refreshMute();save();b.setAttribute('aria-checked',pref[v])
-   Sound.sfx('tap');if(v==='voice'&&pref.voice)talk(9)
-   return
-  case 'mute':
-   pref.mute=!pref.mute;applyPrefs();refreshMute();save()
-   if(!pref.mute)Sound.sfx('right')
-   return
-  case 'close':return closePanel()
-  case 'greet':
-   talk(0);b.classList.add('greet');burst(b,16,251);after(670,()=>b.classList.remove('greet'));return
-  case 'repeat':return sayAgain()
-  case 'hint':return showHint()
-  case 'choose':return choose(v,b)
-  case 'flip':return flip(n,b)
-  case 'move':return move(v)
-  case 'note':return note(n,b)
-  case 'fresh':return compose(false,true)
-  case 'music':case 'edit':return compose()
-  case 'challenge':return compose(true)
-  case 'exitMusic':return whereBack(fromMusic)
-  case 'undo':if(!state.demo){state.song.pop();data.song=state.song;songDots();save('song')}return
-  case 'listen':return runNotes()
- }
-}
-let clearing
-function hold(b){
- clearTimeout(clearing);b.classList.add('holding')
- clearing=setTimeout(()=>{
-  if(dialog!=='resetAsk'||!b.isConnected)return
-  data.wins=[];data.song=[];save('reset');home();toast('已清除本机进度')
- },2000)
-}
-function release(){clearTimeout(clearing);$('.holding')?.classList.remove('holding')}
-document.addEventListener('pointerdown',e=>{
- document.body.classList.remove('keyboard');Sound.unlock()
- let b=e.target.closest('[data-a=reset]');if(b&&e.button===0)hold(b)
-})
-for(const event of ['pointerup','pointercancel','blur','keyup'])window.addEventListener(event,release)
-document.addEventListener('pointerout',e=>{const b=e.target.closest('.holding');if(b&&!b.contains(e.relatedTarget))release()})
-document.addEventListener('click',e=>{
- const b=e.target.closest('button')
- if(b&&!b.disabled&&(dialog?modal:screen).contains(b)){Sound.unlock();activate(b.dataset.a,b.dataset.v,b);return}
- if(dialog||state.done||q?.kind!=='path')return
- const tile=e.target.closest('.tile')
- if(tile){
-  const d=Object.keys(dirLabels).find(d=>neighbor(state.pos,d)===+tile.dataset.cell)
-  if(d)move(d);else if(+tile.dataset.cell!==state.pos)showHint()
- }
-})
-document.addEventListener('visibilitychange',()=>{
- Sound.suspend(document.hidden)
- if(!document.hidden&&state.needsReplay&&!dialog)runNotes()
- if(document.hidden)release()
-})
-function escape(){
- if(dialog)return closePanel()
- const button=screen.querySelector('.backBtn')
- if(button)return button.click()
- if(page==='home')settings()
-}
-function navigate(key){
- let container=dialog?modal:screen
- let options=$$('button:enabled',container).filter(b=>b.offsetWidth)
- let curr=document.activeElement
- if(!options.includes(curr)){
-  let first=$('.gold:enabled,.choice:enabled,.card:enabled,.blossom:enabled,.stop.current',container)
-  ;(first||options[0])?.focus();return
- }
- const center=b=>{const r=b.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]}
- let [x,y]=center(curr),vertical=key==='up'||key==='down',neg=key==='up'||key==='left'
- let best,dist=Infinity
- for(const b of options){
-  let [bx,by]=center(b),dx=bx-x,dy=by-y
-  let offset=(vertical?dy:dx)*(neg?-1:1),perp=Math.abs(vertical?dx:dy)
-  if(offset<=3||perp>offset*2.1)continue
-  let cost=offset+perp*2.3
-  if(cost<dist){dist=cost;best=b}
- }
- best?.focus()
-}
-function keyAction(key){
- document.body.classList.add('keyboard')
- if(key==='Escape')return escape()
- if(key.startsWith('Arrow')){
-  let d=key.slice(5).toLowerCase()
-  if(!dialog&&q?.kind==='path'&&!state.done)return move(d)
-  return navigate(d)
- }
- if(key==='Enter'||key===' '){
-  if((dialog?modal:screen).contains(document.activeElement)&&document.activeElement.matches('button:enabled'))return document.activeElement.click()
-  let target=dialog?$('.gold:enabled',modal):$('.task-footer .gold,.mainCTA,.current,.choice:enabled,.card:enabled,.blossom:enabled,.gold:enabled',screen)
-  if(!target)return
-  if(target.matches('.gold,.current'))target.click();else target.focus()
- }
-}
-document.addEventListener('keydown',e=>{
- if(e.ctrlKey||e.altKey||e.metaKey)return
- Sound.unlock()
- if(e.key==='Tab'){document.body.classList.add('keyboard');return}
- if(!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Enter',' ','Escape'].includes(e.key))return
- e.preventDefault();if(e.repeat)return
- if(document.activeElement?.dataset?.a==='reset'&&[' ','Enter'].includes(e.key))return hold(document.activeElement)
- keyAction(e.key)
-})
-let prior=[]
-function pads(){
- const p=navigator.getGamepads?.()?.[0]
- if(!p)return
- let keys=[0,1,12,13,14,15].map(i=>p.buttons[i]?.pressed)
- keys[2]||=p.axes[1]<-.58;keys[3]||=p.axes[1]>.58;keys[4]||=p.axes[0]<-.58;keys[5]||=p.axes[0]>.58
- keys.forEach((pressed,i)=>{if(pressed&&!prior[i]){Sound.unlock();keyAction(['Enter','Escape','ArrowUp','ArrowDown','ArrowLeft','ArrowRight'][i])}})
- prior=keys;requestAnimationFrame(pads)
-}
-window.addEventListener('gamepadconnected',()=>{prior=[];pads()})
-resize();lights();applyPrefs();home()
-})()
+  function toast(t) {
+    const el = $('#toast');
+    el.hidden=false;
+    el.textContent=t;
+    clearTimeout(toastTimer);
+    toastTimer=setTimeout(()=>el.hidden=true,2400);
+  }
+
+  // 语音只使用设备上的普通话声音。切换页面时，已有的朗读和演示一并停止。
+  function hush() {
+    ++talkToken;
+    clearTimeout(narratorTimer);
+    if (bridge?.stop) bridge.stop();
+    else window.speechSynthesis?.cancel();
+    sound.duck(false);
+  }
+  function speak(text,manual=false) {
+    hush();
+    if (!text || user.muted || (!manual && !user.voice)) return;
+    const token = talkToken;
+    const rate = user.slow?.83:1;
+    const done = () => { if (token===talkToken) sound.duck(false); };
+    sound.duck(true);
+    narratorTimer=setTimeout(done,(380*text.length+650)/rate);
+    if (bridge?.speak) return bridge.speak(text,rate);
+    const synth = window.speechSynthesis;
+    const local = synth?.getVoices().filter(v => v.localService && /^(zh[-_](CN|Hans)|cmn|zh$)/i.test(v.lang));
+    if (!local?.length) {
+      done();
+      if (manual) toast('设备缺少普通话语音，请家人帮忙读一读。');
+      return;
+    }
+    const say = new SpeechSynthesisUtterance(text);
+    say.voice=local.find(v=>/Tingting|婷婷|Xiaoxiao|Huihui/i.test(v.name))||local[0];
+    say.lang='zh-CN';
+    say.rate=.92*rate;
+    say.onend=done;
+    say.onerror=done;
+    synth.speak(say);
+  }
+  function applySettings() {
+    document.body.classList.toggle('calm',user.calm);
+    sound.setMusic(!user.muted && user.music);
+    sound.setSfx(!user.muted && user.sfx);
+    if (user.muted || !user.voice) hush();
+  }
+  function resize() {
+    const w=innerWidth, h=innerHeight;
+    const tall=w/h < 1.12 && screen!=='draw';
+    const width=tall?900:1600, height=tall?1400:900;
+    const z=Math.min(w/width,h/height);
+    document.body.classList.toggle('tall',tall);
+    stage.style.cssText=`width:${width}px;height:${height}px;transform:translate(-50%,-50%) scale(${z});--sx:${w/z}px;--sy:${h/z}px`;
+  }
+  function fullIcon() {
+    const full = bridge?.isFullscreen?.()||document.fullscreenElement||document.webkitFullscreenElement;
+    return full?'compress':'expand';
+  }
+  function tools() {
+    return `<div class="tools flex items-center">${round('mute',user.muted?'volume-off':'volume-up',user.muted?'打开声音':'静音')}${round('settings','cog','设置')}${(bridge?.toggleFullscreen||document.fullscreenEnabled||document.webkitFullscreenEnabled)?round('full',fullIcon(),'切换全屏'):''}</div>`;
+  }
+  function resizeTools() {
+    const b=$('[data-act="full"]');
+    if (b) b.innerHTML=icon(fullIcon());
+    resize();
+  }
+  function head(left, heading='') {
+    return `<header class="bar absolute flex items-center justify-between"><div class="flex gap-5 items-center">${left}</div>${heading?'<h1 class="headline">'+heading+'</h1>':''}${tools()}</header>`;
+  }
+  function change(name, content) {
+    stopWaits();
+    hush();
+    if(dispose) { dispose(); dispose=null; }
+    modal='';
+    lastFocus=null;
+    overlay.hidden=true;
+    overlay.innerHTML='';
+    view.inert=false;
+    $('#toast').hidden=true;
+    $('#effects').innerHTML='';
+    screen=name;
+    document.body.dataset.screen=name;
+    resize();
+    sound.scene(['play','draw'].includes(name)?'play':name==='ending'||name==='win'?'win':name==='home'?'home':'map');
+    view.innerHTML=content;
+  }
+  function popup(name,contents,cls='') {
+    if (!modal) {
+      lastFocus=document.activeElement;
+      hush();
+      if (screen==='play' && run?.demo) clearTimeout(memoryTimer);
+    }
+    modal=name;
+    view.inert=true;
+    overlay.hidden=false;
+    overlay.innerHTML=`<section role="dialog" aria-modal="true" aria-labelledby="dialog-title" class="panel ${cls}">${round('close','times','关闭')}${contents}</section>`;
+    if (document.body.classList.contains('keys')) $('button',overlay)?.focus({preventScroll:true});
+  }
+  function close() {
+    hush();
+    modal='';
+    view.inert=false;
+    overlay.hidden=true;
+    overlay.innerHTML='';
+    if(document.body.classList.contains('keys')) lastFocus?.focus({preventScroll:true});
+    if (screen==='play' && run?.demo && run.g.type==='rhythm') demonstrate(350);
+  }
+  function settings() {
+    const options = [['music','music','背景音乐'],['sfx','bell','游戏音效'],['voice','commenting','自动朗读'],['slow','clock-o','慢速演示和朗读'],['calm','leaf','减少动画']];
+    popup('settings',`<h2 id="dialog-title">游戏设置</h2>
+      <div class="option-list">${options.map(([id,ic,n])=>btn('switch',icon(ic)+n+`<span class="toggle ${user[id]?'on':''}">${user[id]?'开':'关'}</span>`,'option',n+(user[id]?'，已开启':'，已关闭'),id)).join('')}</div>
+      <div class="flex justify-center gap-5">${btn('guide',icon('heart')+' 亲子手册','pill small')}${screen!=='home'?btn('home',icon('home')+' 回首页','pill small'):bridge?.quit?btn('quit','退出游戏','pill small'):''}</div>`, 'settings');
+  }
+  function guide() {
+    popup('guide',`<h2 id="dialog-title">亲子手册</h2>
+      <p class="guide-count">已送达 ${earned().length} 封信　·　完成 ${user.progress.reduce((a,b)=>a+b,0)} / 27 个任务</p>
+      <div class="guide">
+        <p><b>让孩子自己出发</b>每封信有三个小任务，完成一个就自动存档。不计时、不扣分。听不清就点喇叭，卡住了就点小灯泡。</p>
+        <p><b>听听他的办法</b>找规律时请他说出下一张是什么。记顺序时，可以用拍手打节拍。听信时，先请他复述一遍。</p>
+        <p><b>一起收信</b>每送到一封信，就能在邮票册里听回信、画明信片。你们可以轮流出题，也可以在这里休息。</p>
+        <p class="privacy">进度和画作只存本机。朗读使用本地普通话语音。方向键选按钮，回车确认，Esc 返回，F 全屏。</p>
+      </div>${btn('settings','知道啦','pill gold small')}`, 'wide');
+  }
+  function glints(count=11) {
+    return `<div class="glints absolute inset-0 pointer-events-none" aria-hidden="true">${Array.from({length:count},(_,i)=>
+      `<i style="top:${6+(i*43+19)%85}%;left:${3+(i*71+11)%95}%;animation-delay:-${i*.43}s;--sz:${13+(i*17)%24}px"></i>`).join('')}</div>`;
+  }
+  function home() {
+    const start = earned().length===9?'再去冒险':user.progress.some(Boolean)?'继续冒险':'开始冒险';
+    change('home',head('')+glints()+`
+      <section class="home-menu flex flex-col items-center">
+        <h1><img src="assets/logo.png" alt="星星小邮差" draggable="false"></h1>
+        ${btn('start','<span class="playicon">'+icon('play')+'</span>'+start,'pill gold big')}
+        ${btn('album','<span class="book-icon">'+icon('book')+'</span> 邮票册','pill album-link')}
+      </section>`);
+  }
+  function map() {
+    const i=resume(), finished=earned().length===9;
+    const active=Math.floor(i/3);
+    const routes = islands.map((name,k)=>{
+      const n=earned().filter(x=>Math.floor(x/3)===k).length;
+      return btn('island',`<span class="islabel"><b>${name}</b><span class="stars">${[0,1,2].map(s=>icon(s<n?'star':'star-o')).join('')}</span></span>${active===k&&!finished?'<span class="pin">'+icon('envelope')+'</span>':''}`,'island island'+k+(active===k&&!finished?' current':''),name+'，已送达'+n+'封',k);
+    }).join('');
+    change('map',head(round('home','home','首页')+btn('album',icon('book')+' '+earned().length+' / 9','pill tally','邮票册')+btn('relay',icon('heart')+' 亲子接力','pill tally relay-link'),'飞行地图')+
+      `<div class="islands">${routes}</div>
+      <div class="map-next flex items-center">
+        ${finished?btn('ending',icon('star')+' 看星空','pill gold'):btn('journey',friend(i,92)+'<span>'+letters[i].title+'</span><b>出发 '+icon('chevron-right')+'</b>','pill journey','出发，'+letters[i].title,i)}
+      </div>`+glints(6));
+    speak(finished?'九封信都送到了，一起去看星星吧！':'小邮差，选一座岛，或者点出发，去给'+names[i]+'送信吧！');
+  }
+  function island(k) {
+    popup('island',`<h2 id="dialog-title">${islands[k]}</h2><p>想给谁送信呢？</p>
+      <div class="flex select-letters">${[3*k,3*k+1,3*k+2].map(i=>btn('journey',
+        friend(i,180)+'<strong>'+letters[i].title+'</strong>'+tag(user.progress[i]===3?'已送达 · 再玩':user.progress[i]?'继续送信':'去送信',user.progress[i]===3?'mint':''),
+        'letter-choice',letters[i].title,i)).join('')}</div>`,'wide');
+    speak(islands[k]+'。想给谁送信呢？');
+  }
+
+  // 同一台设备轮流玩。寄件人选好暗号后，交接屏会遮住答案。
+  // 这一封短笺只存在内存里，不会改变主线进度。
+  let relay;
+  function startRelay() {
+    relay={secret:[],picked:[],phase:'write',choices:shuffle([0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]).slice(0,6)};
+    change('relay',head(round('map','map','飞行地图'),'亲子接力')+'<section class="paper relay"></section>');
+    renderRelay();
+    speak('请一个人先选两到五个宝贝，排成一句暗号。另一个人先闭上眼睛。');
+  }
+  function relayVoice() {
+    if(user.muted)commands.mute();
+    const seq=relay.secret.map(id=>items[id]);
+    speak('请按顺序装好，'+seq.join('，然后是')+'。',true);
+  }
+  function renderRelay() {
+    const {phase,secret,picked,choices}=relay;
+    const el=$('.relay');
+    const write=phase==='write', look=phase==='look';
+    const done=phase==='done', handoff=phase==='handoff';
+    if(handoff) {
+      el.innerHTML=`<div class="sealed">${icon('envelope')}${icon('heart')}</div>
+        <h2>把信交给下一位小邮差</h2>
+        <p>出题的人可以用自己的话描述宝贝，记得按顺序哦。</p>
+        ${btn('receive',icon('envelope-open')+' 我来收信','pill gold')}`;
+      speak('信封好啦！请下一位小邮差来收信。');
+      return;
+    }
+    const title=write?'偷偷选 2 ～ 5 个宝贝，可以重复哦':done?'暗号对上啦！':look?'看一看，记住宝贝的顺序':'听听暗号，按顺序装好宝贝';
+    const line=write||look?secret:picked;
+    const slots=Array.from({length:write?5:secret.length},(_,k)=>
+      `<span class="slot ${line[k]!=null?'filled':''}">${line[k]==null?icon('star-o'):item(line[k],88)}</span>`).join('');
+    const opts=choices.map(n=>btn('parcel',item(n,118),'choice',items[n],n)).join('');
+    const toolbar=write?
+      btn('undoParcel',icon('undo')+' 撤回','pill small')+btn('seal',icon('envelope')+' 封好信','pill gold small'):
+      done?btn('map','回地图','pill small')+btn('relay',icon('exchange')+' 交换角色','pill gold small'):
+      look?btn('receive',icon('check')+' 记好啦','pill gold small'):
+      btn('listen',icon('volume-up')+' 听暗号','pill gold small')+btn('peek',icon('eye')+' 看一看','pill small');
+    el.innerHTML=`<h2 aria-live="polite">${title}</h2>
+      <div class="slots flex justify-center">${slots}</div>
+      ${look||done?'<div class="relay-friends">'+friend(done?0:2,163)+friend(8,177)+friend(1,163)+'</div>':'<div class="parcel-row">'+opts+'</div>'}
+      <div class="flex justify-center gap-6">${toolbar}</div>`;
+  }
+  function parcel(n,b) {
+    const {phase,secret,picked}=relay;
+    if(phase==='write'){
+      if(secret.length>=5) {speak('装满啦，点一下封好信吧。');return;}
+      secret.push(n);
+      play('note',secret.length);
+      speak(items[n]);
+    } else if(phase==='receive'){
+      if(secret[picked.length]!==n) {
+        play('no');
+        b.classList.add('wiggle');
+        later(()=>b.classList.remove('wiggle'),440);
+        speak('再听听暗号，或者点眼睛看一看。');
+        return;
+      }
+      picked.push(n);
+      play('note',picked.length);
+      if(picked.length===secret.length) {
+        relay.phase='done';
+        play('win');confetti();
+        speak('暗号对上啦，换个人出题吧！');
+      }
+    }
+    renderRelay();
+  }
+  function album(page=0) {
+    albumPage=page;
+    const ids=Array.from({length:9},(_,i)=>i);
+    change('album',head(round('back','arrow-left','返回')+round('map','map','飞行地图'),'邮票册')+
+      `<section class="paper collection"><div class="album-top flex items-center justify-between">
+       <span>${icon('star')} 已收集 ${earned().length} / 9</span>
+       ${btn('draw',icon('paint-brush')+' 画张明信片','pill gold small')}</div>
+       <div class="stamp-grid">${ids.map(i=>btn('letter',stamp(i,150,user.progress[i]!==3)+
+        '<span class="stamp-name">'+names[i]+'</span>','stamp-slot',names[i]+(user.progress[i]!==3?'，去送信':'的回信'),i)).join('')}</div>
+       <div class="album-tip">${earned().length?'点亮的邮票里，藏着朋友的回信':'送到第一封信，收集你的第一张邮票吧！'}</div></section>`);
+    speak(earned().length?'点一点彩色邮票，听听朋友的回信吧！':'点击小动物，去送信，就能得到它的邮票啦！');
+  }
+  function draw() {
+    const unlocked=earned();
+    if(!unlocked.length) {
+      popup('locked',`<h2 id="dialog-title">还差一枚邮票</h2>${friend(8,200)}<p>先送到一封信，就可以用邮票画明信片啦！</p>${btn('journey','去送信 '+icon('arrow-right'),'pill gold','',resume())}`);
+      speak('先送到一封信，就可以用邮票画明信片啦！');
+      return;
+    }
+    change('draw','');
+    dispose=window.Postcard.mount(view,{unlocked,back:()=>album(albumPage),speak,play,friend,item});
+  }
+  function readLetter(i) {
+    if (user.progress[i]!==3) return journey(i);
+    const l=letters[i];
+    popup('letter',`<h2 id="dialog-title">${names[i]}的回信</h2>
+      <div class="reply flex items-center">${stamp(i,200)}<p>${l.reply}</p></div>
+      <div class="talk">${icon('comments')} 一起聊聊<br><strong>${l.talk}</strong></div>
+      <div class="flex justify-center gap-6">${round('read','volume-up','听回信')}${btn('journey','再送一次','pill small','',i)}${btn('draw',icon('pencil')+' 画回信','pill gold small')}</div>`,'wide');
+    overlay.dataset.id=i;
+    speak(l.reply);
+  }
+
+  function journey(i) {
+    lesson=i;
+    part=user.progress[i]%3;
+    user.last=i;
+    save();
+    play('takeoff');
+    task();
+  }
+  function task() {
+    const l=letters[lesson], g=l.games[part];
+    const choices = g.type==='where' ? g.choices : shuffle(g.choices||[]);
+    run = {g, choices, picks:[], demo:false, done:false, busy:false, errors:0, hint:0, cards:[], open:[], matched:[], pos:0, stars:[], path:[0]};
+    const r=run;
+    if (g.type==='rhythm') {
+      r.answer = shuffle(choices).slice(0,g.count);
+      if (g.count>=3 && Math.random()<.5) r.answer[g.count-1]=r.answer[0];
+    } else if(g.type==='pattern') {
+      const period = [2,3].find(d=>g.seq.every((v,i)=>i<d||v===g.seq[i-d]));
+      r.answer=[g.seq[g.seq.length-period]];
+    } else if (g.type==='match') {
+      r.cards=shuffle([...choices,...choices]);
+    } else if (g.type==='missing') {
+      r.line=shuffle(choices);
+      r.answer=[shuffle(choices)[0]];
+      r.demo=true;
+    } else r.answer=g.answer;
+    const progress = [0,1,2].map(n=>`<span class="step ${part>n?'past':n===part?'now':''}">${n<part?icon('check'):n+1}</span>`).join('<i></i>');
+    change('play',head(round('map','map','飞行地图')+tag(l.title,'title-tag'))+
+      `<div class="steps flex items-center justify-center" aria-label="第 ${part+1} 个任务，共三个">${progress}</div>
+      <section class="mission ${g.type}">
+        <div class="question flex items-center">
+          <div class="speaker">${friend(lesson,168)}</div>
+          <section><h2>${kinds[g.type]}</h2><p aria-live="polite" id="prompt">${g.q}</p></section>
+          ${round('speak','volume-up','再听一遍')}
+        </div>
+        <div class="board"></div>
+        <div class="actions flex justify-center items-center gap-6"></div>
+      </section>`);
+    board();
+    sayPrompt();
+    if(g.type==='rhythm') demonstrate(user.voice&&!user.muted?2900:850);
+    else if(g.type==='missing') previewMissing();
+  }
+  const prompt = () => $('#prompt');
+  const sayPrompt = (manual=false) => speak(prompt().textContent,manual);
+  const taskText = () => {
+    if (run.g.type==='missing'&&!run.demo) return '哪个宝贝藏起来了？';
+    if (run.g.type==='rhythm'&&!run.demo) return '轮到你啦！照着刚才的顺序点。';
+    return run.g.q;
+  };
+  function actions(html) {
+    $('.actions').innerHTML=html;
+  }
+  const hintBtn = () => btn('hint',icon('lightbulb-o')+' 提示','pill small hint');
+  const replayBtn = () => btn('replay',icon('repeat')+' 再看一次','pill small');
+  const countSlots = (r) => `<div class="slots flex justify-center items-center">${r.answer.map((v,i)=>`<span class="slot ${r.picks.length>i?'filled':''}">${i<r.picks.length?item(r.picks[i],85):icon('star-o')}</span>`).join('')}</div>`;
+  const rack = (seq, missing=false) => `<div class="rack flex items-center justify-center">
+    ${seq.map((n,i)=>`<div style="--j:${i};--angle:${[-5,2,-2,4,-3,4][i]}deg" class="ticket ${n==null?'blank':''}">${n==null?'?':item(n,122)}</div>`).join('')}</div>`;
+  function board() {
+    const r=run, g=r.g;
+    const field=$('.board');
+    field.className='board';
+    if(g.type==='match') return pairs();
+    if(g.type==='route') return routeBoard();
+    let upper = countSlots(r);
+    if (g.type==='pattern') upper=rack([...g.seq,r.picks[0]]);
+    if (g.type==='missing') upper=rack(r.line.map(n=>n===r.answer[0]&&!r.demo&&!r.done&&r.picks.length===0?null:n));
+    const opts = r.choices.map((n,i)=>{
+      const picked = r.picks.includes(n) && g.type!=='rhythm';
+      return btn('pick',item(n,159)+(picked?icon('check-circle'):''),'choice'+(picked?' picked':''),items[n],n);
+    }).join('');
+    field.innerHTML = upper+`<div class="choices flex items-center justify-center">${opts}</div>`;
+    if(g.type==='missing'&&r.demo) {
+      $('.choices').innerHTML=btn('ready',icon('eye')+' 记好啦','pill gold');
+      actions('');
+    } else {
+      actions((['rhythm','missing'].includes(g.type)?replayBtn():'')+hintBtn());
+    }
+  }
+  function highlight(n) {
+    const t=$(`[data-act="pick"][data-v="${n}"]`);
+    if(!t) return;
+    t.classList.add('lit');
+    play('note',run.choices.indexOf(n)*2);
+    later(()=>t.classList.remove('lit'),580);
+  }
+  function demonstrate(delay=280) {
+    const r=run;
+    clearTimeout(memoryTimer);
+    r.demo=true;
+    r.picks=[];
+    prompt().textContent=r.g.q;
+    board();
+    $('.board').classList.add('demo');
+    actions(tag(icon('eye')+' 仔细看哦','watch'));
+    let i=0;
+    function tick() {
+      if (modal || r!==run || screen!=='play') return;
+      if (i===r.answer.length) {
+        r.demo=false;
+        prompt().textContent=taskText();
+        board();
+        speak('轮到你啦！');
+        return;
+      }
+      highlight(r.answer[i++]);
+      memoryTimer=setTimeout(tick,user.slow?1400:950);
+    }
+    memoryTimer=setTimeout(tick, delay);
+  }
+  function previewMissing() {
+    run.demo=true;
+    prompt().textContent=run.g.q;
+    board();
+  }
+  function pick(n,b) {
+    const r=run, type=r.g.type;
+    if(r.demo||r.busy||r.done || (type!=='rhythm' && r.picks.includes(n))) return;
+    if(type==='group'?r.answer.includes(n):n===r.answer[r.picks.length]) {
+      r.picks.push(n);
+      const end=r.picks.length===r.answer.length;
+      board();
+      if(type==='rhythm') highlight(n);
+      if(end) return success();
+      if(type!=='rhythm') play('up');
+      prompt().textContent=taskText();
+      if(type==='group') speak('还有'+(r.answer.length-r.picks.length)+'个。');
+    } else {
+      wrong(b);
+    }
+  }
+  function pairs() {
+    const r=run;
+    const html=r.cards.map((n,i)=>{
+      const found = r.matched.includes(i);
+      const shown = found||r.open.includes(i);
+      return btn('flip',shown?item(n,145):'<span class="back-art">'+icon('envelope')+icon('star')+'</span>',
+        'choice memory '+(found?'paired':shown?'reveal':'down'),shown?items[n]:'第'+(i+1)+'张邮票',i);
+    }).join('');
+    $('.board').innerHTML = `<div class="pair-board" style="--cols:${r.cards.length/2}">${html}</div>`;
+    actions(hintBtn());
+  }
+  function flip(i) {
+    const r=run;
+    if(r.busy||r.done||r.open.includes(i)||r.matched.includes(i))return;
+    r.open.push(i);
+    play('page');
+    pairs();
+    const [a,b]=r.open;
+    if(b==null)return;
+    r.busy=true;
+    const paired=r.cards[a]===r.cards[b];
+    if(paired) play('yes');
+    later(()=>{
+      r.busy=false;
+      if(paired) r.matched.push(a,b);
+      else r.errors++;
+      r.open=[];
+      pairs();
+      if(r.matched.length===r.cards.length) success();
+      else if (!paired && r.errors%3===0) hint();
+    },paired?390:user.slow?1750:1150);
+  }
+  function near(a,b,cols) {
+    return Math.abs(a%cols-b%cols)+Math.abs(Math.floor(a/cols)-Math.floor(b/cols))===1;
+  }
+  function routeBoard() {
+    const r=run, g=r.g, count=g.cols*3;
+    $('.board').innerHTML=`<div class="grid-route" style="--cols:${g.cols}">${Array.from({length:count},(_,n)=>{
+      const isRock=g.rocks.includes(n);
+      const star=g.stars.includes(n)&&!r.stars.includes(n);
+      const reached=n===r.pos;
+      const goal=n===count-1;
+      const neighbor=!isRock && near(n,r.pos,g.cols);
+      const label=reached?'小兔':isRock?'石头':star?'星星':goal?names[lesson]:neighbor?'可以走':'空格';
+      const content=reached?friend(8,122):isRock?'<span class="stone"></span>':star?item(12,95):goal?friend(lesson,101):neighbor?icon('circle'):r.path.includes(n)?icon('paw'):'';
+      return btn('move',content,'cell'+(reached?' here':isRock?' rock':neighbor?' nearby':'')+(goal?' finish':''),label+'，第'+(Math.floor(n/g.cols)+1)+'排第'+(n%g.cols+1)+'格',n);
+    }).join('')}</div>`;
+    actions(btn('restart',icon('repeat')+' 重走','pill small')+tag(icon('star')+' '+r.stars.length+' / '+g.stars.length,'stars-left')+hintBtn());
+  }
+  function move(n,b) {
+    const r=run, g=r.g;
+    if(r.done||n===r.pos)return;
+    if(g.rocks.includes(n)||!near(n,r.pos,g.cols)) return wrong(b,'点小兔身边的格子，绕开石头吧。');
+    if(n===g.cols*3-1 && r.stars.length<g.stars.length) return wrong(b,'还有星星在等你呢！');
+    r.pos=n;
+    r.path.push(n);
+    const star=g.stars.includes(n)&&!r.stars.includes(n);
+    if(star)r.stars.push(n);
+    play(star?'yes':'tap');
+    routeBoard();
+    if(n===g.cols*3-1)return success();
+    prompt().textContent=r.stars.length===g.stars.length?'星星收齐啦，去右下角送信吧！':g.q;
+  }
+  // 在当前位置与已收集星星的组合中搜索，不给出穿过障碍或提前到达终点的提示。
+  function nextStep() {
+    const {pos,stars,g}=run;
+    const end=3*g.cols-1;
+    const q=[{cell:pos,got:stars,first:null}];
+    const seen=new Set();
+    while(q.length) {
+      const {cell,got,first}=q.shift();
+      if(cell===end&&got.length===g.stars.length)return first;
+      const key=cell+':'+[...got].sort().join();
+      if(seen.has(key)) continue;
+      seen.add(key);
+      for(const n of [cell+1,cell+g.cols,cell-1,cell-g.cols]){
+        if(n<0||n>end||!near(cell,n,g.cols)||g.rocks.includes(n)||(n===end&&got.length!==g.stars.length))continue;
+        q.push({cell:n,got:g.stars.includes(n)&&!got.includes(n)?[...got,n]:got,first:first??n});
+      }
+    }
+  }
+  function hint() {
+    const r=run, g=r.g;
+    if(r.done||r.busy||r.demo)return;
+    ++r.hint;
+    play('hint');
+    let el;
+    if(g.type==='match') {
+      const i=r.open[0]??r.cards.findIndex((_,k)=>!r.matched.includes(k));
+      const j=r.cards.findIndex((n,k)=>n===r.cards[i]&&i!==k);
+      const t=r.open.length?j:i;
+      el=$(`[data-act="flip"][data-v="${t}"]`);
+    } else if(g.type==='route') {
+      el=$(`[data-act="move"][data-v="${nextStep()}"]`);
+    } else if(g.type==='rhythm' && r.hint===1 && !r.picks.length) {
+      speak(g.hint);
+      return demonstrate(3000);
+    } else {
+      const n = g.type==='group'?r.answer.find(n=>!r.picks.includes(n)):r.answer[r.picks.length];
+      if (r.hint>=2||r.errors>=2||['missing','rhythm'].includes(g.type)) el=$(`[data-act="pick"][data-v="${n}"]`);
+    }
+    const tip=el?'试试会发光的这一个。':g.hint;
+    prompt().textContent=tip;
+    speak(tip);
+    if (el) {
+      el.classList.add('suggest');
+      later(()=>el.classList.remove('suggest'),4200);
+    }
+    later(()=>{if (!r.done && prompt()?.textContent===tip) prompt().textContent=taskText();},4500);
+  }
+  function wrong(b,msg) {
+    const r=run;
+    r.errors++;
+    b?.classList.add('wiggle');
+    play('no');
+    later(()=>b?.classList.remove('wiggle'),420);
+    if(r.errors%2===0)return hint();
+    speak(msg||'再想想，你可以再试一次。');
+    if(msg) {
+      prompt().textContent=msg;
+      later(()=>{if (!r.done && prompt()?.textContent===msg)prompt().textContent=taskText();},2800);
+    }
+  }
+  function confetti() {
+    if(user.calm)return;
+    $('#effects').innerHTML=Array.from({length:48},(_,i)=>`<i style="left:${Math.random()*100}%;background:${['#ffa83c','#77edc8','#f85853','#ffeb82','#54adff','#ffafdc'][i%6]};animation-delay:${Math.random()*.75}s;animation-duration:${1.4+Math.random()}s"></i>`).join('');
+    later(()=>$('#effects').innerHTML='',3400);
+  }
+  function success() {
+    const r=run;
+    if(r.done)return;
+    r.done=true;
+    const wasAll=earned().length===9;
+    user.progress[lesson]=Math.max(part+1,user.progress[lesson]);
+    save();
+    play('yes');
+    const phrase=({rhythm:'顺序全对啦！',match:'全都配成对啦！',route:'送到啦！',group:'都找齐啦！',missing:'被你找到啦！',pattern:'你找到规律啦！'})[r.g.type]||'选对啦！';
+    prompt().textContent=phrase;
+    speak(phrase);
+    actions(tag(icon('check-circle')+' '+phrase,'good'));
+    $$('.step')[part].className='step past';
+    $$('.step')[part].innerHTML=icon('check');
+    confetti();
+    later(()=>{
+      if(part===2) return win(!wasAll&&earned().length===9);
+      part++;
+      task();
+    },1900);
+  }
+  function win(final) {
+    const l=letters[lesson], n=next(), all=n===-1;
+    const nextBtn=all?btn('ending',icon('star')+' 看星空','pill gold'):btn('journey','下一封信 '+icon('arrow-right'),'pill gold','',n);
+    change('win',head(round('home','home','首页')+round('album','book','邮票册'))+
+      `<section class="paper delivered">
+        <h1>${all?'九封信都送到啦！':'信送到啦！'}</h1>
+        <div class="reply flex items-center">
+          <div class="won">${stamp(lesson,255)}<b>${icon('star')} ${earned().length} / 9</b></div>
+          <section><h2>${names[lesson]}的回信 ${round('again','volume-up','听回信')}</h2><p>${l.reply}</p></section>
+        </div>
+        <div class="flex justify-center gap-7 winning-buttons">${btn('map',icon('map')+' 看地图','pill')}${nextBtn}</div>
+      </section>`);
+    play('stamp');
+    later(()=>play(final?'end':'win'),360);
+    later(()=>speak(l.reply),1050);
+    confetti();
+  }
+  function ending() {
+    change('ending',head(round('home','home','首页'))+glints(20)+`
+       <section class="finale"><h1>每一颗星星，都是一声谢谢。</h1>
+       ${btn('album',icon('book')+' 翻开邮票册','pill gold small')}</section>`);
+    play('end');
+    speak('看，九颗星星！每一颗星星，都是一声谢谢。晚安，小邮差。');
+  }
+
+  function back() {
+    if(modal) return close();
+    if(screen==='draw')return album(albumPage);
+    if(screen==='album')return from==='map'||from==='win'?map():home();
+    if(screen==='play'||screen==='win'||screen==='ending'||screen==='relay')return map();
+    if(screen==='map')return home();
+    settings();
+  }
+  function toggleFull() {
+    if(bridge?.toggleFullscreen) bridge.toggleFullscreen();
+    else {
+      const root=document.documentElement;
+      const result=(document.fullscreenElement||document.webkitFullscreenElement)
+        ?(document.exitFullscreen||document.webkitExitFullscreen).call(document)
+        :(root.requestFullscreen||root.webkitRequestFullscreen).call(root);
+      result?.catch(()=>toast('当前浏览器不支持全屏。'));
+    }
+  }
+  const commands={
+    home, close, settings, guide, map, back, draw, ending, full:toggleFull, quit:()=>bridge?.quit(),
+    relay:startRelay, parcel, listen:relayVoice,
+    undoParcel:()=>{relay.secret.pop();renderRelay();},
+    seal:()=>{
+      if(relay.secret.length<2) {
+        toast('至少选两个宝贝哦！');
+        speak('至少选两个宝贝哦！');
+        return;
+      }
+      play('mail');
+      relay.phase='handoff';renderRelay();
+    },
+    receive:()=>{
+      hush();
+      relay.phase='receive';renderRelay();
+      if(!relay.picked.length)speak('听家人说暗号，或点喇叭听一听。');
+    },
+    peek:()=>{hush();relay.phase='look';renderRelay();},
+    mute: () => {
+      user.muted=!user.muted;
+      if (!user.muted&&!user.music&&!user.voice&&!user.sfx)user.sfx=true;
+      applySettings();
+      save();
+      const b=$('[data-act="mute"]');
+      b.innerHTML=icon(user.muted?'volume-off':'volume-up');
+      b.setAttribute('aria-label',user.muted?'打开声音':'静音');
+      play('up');
+    },
+    switch: (_,b) => {
+      const id=b.dataset.v;
+      user[id]=!user[id];
+      if(user[id]&&['voice','music','sfx'].includes(id)&&user.muted) commands.mute();
+      applySettings();
+      save();
+      settings();
+      if (document.body.classList.contains('keys')) $(`[data-v="${id}"]`,overlay)?.focus();
+      if (id==='voice'&&user.voice)speak('你好呀，小邮差！',true);
+    },
+    start:()=>{play('mail');map();}, journey, island, letter:readLetter,
+    album:()=>{from=screen; play('page');album();},
+    read:()=>speak(letters[+overlay.dataset.id].reply,true),
+    again:()=>speak(letters[lesson].reply,true),
+    speak:()=>{if(user.muted)commands.mute();sayPrompt(true);},
+    pick, flip, move, hint,
+    restart:()=>{if(!run.done)task();},
+    ready:()=>{run.demo=false;prompt().textContent=taskText();board();sayPrompt();},
+    replay:()=>{
+      if (run.done)return;
+      if (run.g.type==='rhythm') {hush();demonstrate();}
+      else { previewMissing();sayPrompt(); }
+    }
+  };
+  function unlock(){sound.unlock();}
+  document.addEventListener('pointerdown',()=>{
+    unlock();
+    document.body.classList.remove('keys');
+  },true);
+  document.addEventListener('click',event=>{
+    if (event.target===overlay)return close();
+    const b=event.target.closest('button[data-act]');
+    if(!b || b.disabled)return;
+    const action=b.dataset.act;
+    if (!commands[action])return;
+    if(screen==='play'&&run?.done&&action!=='mute') return;
+    const t=performance.now();
+    if(t-lastPress<125&&lastPress!==0)return;
+    lastPress=t;
+    const keyFocus=document.body.classList.contains('keys');
+    const n=+b.dataset.v;
+    if(!['move','pick','flip','hint','mute'].includes(action))play('tap');
+    commands[action](n,b);
+    if(keyFocus&&!b.isConnected) {
+      const root=modal?overlay:view;
+      const best=$(`[data-act="${action}"][data-v="${n}"]`,root) || $('.gold,.choice,.nearby',root)||$('button',root);
+      best?.focus({preventScroll:true});
+    }
+  });
+  document.addEventListener('keydown',e=>{
+    if(e.metaKey||e.ctrlKey||e.altKey)return;
+    unlock();
+    document.body.classList.add('keys');
+    if(e.key==='Escape') { e.preventDefault();back();return; }
+    if (e.key.toLowerCase()==='f'&&$('[data-act="full"]')) {toggleFull();return;}
+    const root=modal?overlay:view;
+    const all=$$('button:not(:disabled)',root).filter(b=>b.offsetWidth>0);
+    const selected=document.activeElement;
+    const first=$('.gold,.choice,.nearby',root)||all[0];
+    if(e.key==='Tab') {
+      e.preventDefault();
+      const i=all.indexOf(selected);
+      (i<0? first:all[(i+(e.shiftKey?-1:1)+all.length)%all.length])?.focus({preventScroll:true});
+    } else if(['Enter',' '].includes(e.key)&&!all.includes(selected)){
+      e.preventDefault();
+      first?.focus({preventScroll:true});
+    } else if(e.key.startsWith('Arrow')) {
+      e.preventDefault();
+      if(screen==='play'&&!modal&&run?.g.type==='route'&&!run.done) {
+        const d={ArrowUp:-run.g.cols,ArrowDown:run.g.cols,ArrowRight:1,ArrowLeft:-1}[e.key];
+        const to=run.pos+d;
+        const b=$(`[data-act="move"][data-v="${to}"]`);
+        if(b)move(to,b);
+        return;
+      }
+      if(!all.includes(selected))return first?.focus({preventScroll:true});
+      const v=['ArrowDown','ArrowUp'].includes(e.key);
+      const sign=['ArrowRight','ArrowDown'].includes(e.key)?1:-1;
+      function mid(b) {
+        const rect=b.getBoundingClientRect();
+        const x=rect.left+rect.width/2, y=rect.top+rect.height/2;
+        return v?[y,x]:[x,y];
+      }
+      const [a,c]=mid(selected);
+      let chosen=null, minimum=Infinity;
+      for(const b of all) {
+        const [x,y]=mid(b), delta=(x-a)*sign;
+        if(delta<=5)continue;
+        const score=delta+Math.abs(y-c)*2;
+        if(score<minimum) {minimum=score;chosen=b;}
+      }
+      chosen?.focus({preventScroll:true});
+    }
+  });
+  addEventListener('resize',resize);
+  addEventListener('starpostfullscreenchange',resizeTools);
+  document.addEventListener('fullscreenchange',resizeTools);
+  document.addEventListener('webkitfullscreenchange',resizeTools);
+  document.addEventListener('visibilitychange',()=>{
+    sound.pause(document.hidden);
+    if(document.hidden) {
+      hush();
+      if(run?.demo)clearTimeout(memoryTimer);
+    } else if(!modal&&screen==='play'&&run?.demo&&run.g.type==='rhythm')demonstrate(500);
+  });
+  window.speechSynthesis?.getVoices();
+  applySettings();
+  home();
+})();

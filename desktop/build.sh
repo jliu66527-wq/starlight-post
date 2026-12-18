@@ -1,47 +1,54 @@
-#!/bin/sh
-# 在 work 目录运行 sh desktop/build.sh。可选参数依次为 HTML、图标和输出目录。
-set -eu
-
-root=$(cd "$(dirname "$0")" && pwd)
-html=${1:-"$root/../game.html"}
-icon=${2:-"$root/../icon.png"}
-out=${3:-"$root"}
-
-if [ ! -s "$html" ] || [ ! -s "$icon" ]; then
-    printf '%s\n' "请先生成完整的 game.html 和 1024 × 1024 的 icon.png。" >&2
+#!/bin/bash
+# 参数可选。第一个指定游戏网页目录，第二个指定压缩包输出目录。
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+web="$(cd "${1:-$here/..}" && pwd)"
+output="${2:-$here/../..}"
+archive="星星小邮差-macOS.zip"
+if [[ ! -f "$web/index.html" || ! -d "$web/assets" ]]; then
+    echo "需要游戏目录下的 index.html 与 assets。" >&2
     exit 1
 fi
-plutil -lint "$root/Info.plist"
-mkdir -p "$out"
-destination="$out/星光邮局.app"
-if [ -e "$destination" ] && [ "$(plutil -extract CFBundleIdentifier raw "$destination/Contents/Info.plist")" != games.starlightpost.forest ]; then
-    printf '%s\n' "同名文件或应用已经存在，未覆盖。" >&2
-    exit 1
-fi
+mkdir -p "$output"
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/StarPost.XXXXXXXX")"
+trap 'rm -rf -- "$tmp"' EXIT
+app="$tmp/星星小邮差.app"
+game="$app/Contents/Resources/game"
+mkdir -p "$app/Contents/MacOS" "$game/assets"
 
-stage=$(mktemp -d "$out/.starlight-build.XXXXXXXX")
-trap 'rm -rf "$stage"' EXIT
-bundle="$stage/星光邮局.app"
-contents="$bundle/Contents"
-mkdir -p "$contents/MacOS" "$contents/Resources"
-cp -X "$root/Info.plist" "$contents/Info.plist"
-cp -X "$html" "$contents/Resources/game.html"
-printf '%s\n' "正在编译 Apple 芯片版星光邮局…"
-xcrun --sdk macosx swift -module-cache-path "$stage/modules" \
-    "$root/Icon.swift" "$icon" "$contents/Resources/AppIcon.icns"
-xcrun --sdk macosx swiftc -target arm64-apple-macosx13.0 \
-    -module-cache-path "$stage/modules" -parse-as-library -O \
-    -framework WebKit -framework AppKit "$root/main.swift" \
-    -o "$contents/MacOS/StarlightPost"
-codesign --force --sign - --timestamp=none "$bundle"
-codesign --verify --strict --verbose=2 "$bundle"
+# 仅复制运行所需内容，不把开发文件和文档放进应用。
+cp -X "$here/Info.plist" "$app/Contents/"
+cp -X "$here/StarPost.icns" "$app/Contents/Resources/"
+for file in "$web"/*.css "$web"/*.js; do
+    if [[ -f "$file" ]]; then cp -X "$file" "$game/"; fi
+done
+(
+    cd "$web"
+    find assets -type f ! -name '.*' -print0 |
+    while IFS= read -r -d '' file; do
+        case "$file" in
+            *.png|*.webp|*.avif|*.jpg|*.jpeg|*.svg|*.gif|*.ico|*.mp3|*.ogg|*.aac|*.m4a|*.wav|*.woff|*.woff2|*.ttf|*.otf|*.json|*.css|*.js|*.txt)
+                mkdir -p "$game/$(dirname "$file")"
+                cp -X "$file" "$game/$file"
+                ;;
+        esac
+    done
+)
 
-# 新包签名通过后才替换旧产物。
-if [ -e "$destination" ]; then
-    mv "$destination" "$stage/old.app"
-fi
-if ! mv "$bundle" "$destination"; then
-    if [ -e "$stage/old.app" ]; then mv "$stage/old.app" "$destination"; fi
-    exit 1
-fi
-printf '已生成 %s\n' "$destination"
+# 网页版可选的 CDN 不进入桌面版。只允许应用内文件与内嵌资源。
+export STARPOST_POLICY="default-src 'self' file: data: blob:; script-src 'self' file: 'unsafe-inline'; style-src 'self' file: 'unsafe-inline'; connect-src 'self' file:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+/usr/bin/perl -0777 -pe '
+    s{<script\b[^>]*\bsrc\s*=\s*["\x27](?:https?:)?//[^>]*>.*?</script\s*>}{}gis;
+    s{<link\b[^>]*\bhref\s*=\s*["\x27](?:https?:)?//[^>]*>}{}gis;
+    s{(<head\b[^>]*>)}{$1<meta http-equiv="Content-Security-Policy" content="$ENV{STARPOST_POLICY}">}i or die "Missing HTML head.\n";
+' "$web/index.html" > "$game/index.html"
+
+xcrun clang -arch arm64 -arch x86_64 -mmacosx-version-min=12.0 -O2 -Wall -fobjc-arc \
+    "$here/main.m" -framework AppKit -framework WebKit -framework AVFoundation \
+    -o "$app/Contents/MacOS/StarPost"
+plutil -lint "$app/Contents/Info.plist"
+codesign --force --sign - --timestamp=none "$app"
+codesign --verify --deep --strict --verbose "$app"
+ditto -c -k --keepParent "$app" "$tmp/$archive"
+mv "$tmp/$archive" "$output/$archive"
+echo "本地试玩包已生成：$(cd "$output" && pwd)/$archive"

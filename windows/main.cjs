@@ -1,92 +1,108 @@
-// 《星光邮局》Windows 宿主。只向页面提供一份本地 HTML，不暴露 IPC 或 Node。
-'use strict'
-const { app, BrowserWindow, Menu, protocol, session, screen } = require('electron')
-const fs = require('node:fs')
-const path = require('node:path')
-const { gameScriptHashes } = require('./package.json')
+'use strict';
 
-// 固定来源让移动或更新游戏目录后的 localStorage 仍然可用。
-const gameURL = 'starlight://post/game.html'
-protocol.registerSchemesAsPrivileged([
-  { scheme: 'starlight', privileges: { standard: true, secure: true } }
-])
-app.commandLine.appendSwitch('disable-background-networking')
-app.setAppUserModelId('games.starlightpost.forest')
-app.setName('StarlightPost')
+const { app, BrowserWindow, dialog, ipcMain, Menu, protocol, screen, session } = require('electron');
+const { readFile } = require('node:fs/promises');
+const path = require('node:path');
+const { files, policy } = require('./manifest.json');
 
-function configureOfflineGame() {
-  const html = fs.readFileSync(path.join(__dirname, 'game.html'))
-  const policy = [
-    "default-src 'none'", "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'",
-    "style-src 'unsafe-inline'", 'font-src data:', 'img-src data:', 'media-src data:',
-    'script-src ' + gameScriptHashes.join(' ')
-  ].join('; ')
-  protocol.handle('starlight', request => {
-    if (request.url !== gameURL || request.method !== 'GET') return new Response(null, { status: 404 })
-    return new Response(html, { headers: {
-      'Content-Type': 'text/html; charset=utf-8',
-      'Content-Security-Policy': policy,
-      'Cache-Control': 'no-store'
-    } })
-  })
-  const store = session.defaultSession
-  store.webRequest.onBeforeRequest(({ url }, done) => {
-    done({ cancel: url !== gameURL && !url.startsWith('data:') })
-  })
-  store.setPermissionCheckHandler((_contents, permission) => permission === 'fullscreen')
-  store.setPermissionRequestHandler((_contents, permission, done) => done(permission === 'fullscreen'))
-  store.on('will-download', event => event.preventDefault())
+const home = 'starpost://game/index.html';
+const gameFiles = new Map(Object.entries(files));
+let win;
+
+// 标准域名让存档不随程序所在目录改变。协议只解析包内清单中的资源。
+app.enableSandbox();
+protocol.registerSchemesAsPrivileged([{
+  scheme: 'starpost',
+  privileges: { standard: true, secure: true, supportFetchAPI: true }
+}]);
+
+async function serve(request) {
+  try {
+    const url = new URL(request.url);
+    const name = decodeURIComponent(url.pathname.slice(1));
+    if (request.method !== 'GET' || url.protocol !== 'starpost:' || url.host !== 'game' ||
+        url.username || url.password || !gameFiles.has(name)) {
+      return new Response(null, { status: 403 });
+    }
+    const contents = await readFile(path.join(__dirname, 'game', name));
+    return new Response(contents, {
+      headers: {
+        'Content-Type': gameFiles.get(name),
+        'Content-Security-Policy': policy,
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': 'no-store'
+      }
+    });
+  } catch {
+    return new Response(null, { status: 404 });
+  }
 }
 
-let win
 async function start() {
-  configureOfflineGame()
-  Menu.setApplicationMenu(null)
-  const area = screen.getPrimaryDisplay().workAreaSize
-  const width = Math.floor(Math.min(1440, area.width * 0.9, area.height * 0.86 * 1.6))
+  Menu.setApplicationMenu(null);
+  protocol.handle('starpost', serve);
+  const store = session.defaultSession;
+  store.setPermissionCheckHandler(() => false);
+  store.setPermissionRequestHandler((_contents, _permission, reply) => reply(false));
+  store.on('will-download', event => event.preventDefault());
+  store.webRequest.onBeforeRequest(({ url }, reply) => {
+    const local = url.startsWith('starpost://game/') || url.startsWith('data:') || url.startsWith('blob:');
+    reply({ cancel: !local });
+  });
+
+  const size = screen.getPrimaryDisplay().workAreaSize;
+  const width = Math.floor(Math.min(1440, size.width * .94, (size.height - 64) * 16 / 9));
   win = new BrowserWindow({
-    width, height: Math.floor(width / 1.6), useContentSize: true,
-    minWidth: 640, minHeight: 400, backgroundColor: '#102644',
-    title: '星光邮局', icon: path.join(__dirname, 'icon.png'),
+    title: '星星小邮差',
+    icon: path.join(__dirname, 'icon.png'),
+    show: false, useContentSize: true,
+    width, height: Math.round(width * 9 / 16),
+    minWidth: 640, minHeight: 360,
+    backgroundColor: '#68caff',
     webPreferences: {
-      nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true,
-      webviewTag: false, devTools: false, spellcheck: false
+      preload: path.join(__dirname, 'preload.cjs'),
+      sandbox: true, contextIsolation: true, nodeIntegration: false,
+      webSecurity: true, webviewTag: false, devTools: false, spellcheck: false
     }
-  })
-  const page = win.webContents
-  page.setWindowOpenHandler(() => ({ action: 'deny' }))
-  for (const event of ['will-navigate', 'will-frame-navigate', 'will-redirect', 'will-attach-webview']) {
-    page.on(event, e => e.preventDefault())
+  });
+  const page = win.webContents;
+  page.setWindowOpenHandler(() => ({ action: 'deny' }));
+  for (const eventName of ['will-frame-navigate', 'will-redirect', 'will-attach-webview']) {
+    page.on(eventName, event => event.preventDefault());
   }
+
+  // 只接收来自游戏主框架的消息，既不暴露文件系统，也不允许执行任意 IPC。
+  function trusted(event) {
+    return event.sender === page && event.senderFrame === page.mainFrame &&
+      event.senderFrame?.url === home;
+  }
+  const toggle = () => win.setFullScreen(!win.isFullScreen());
+  const notify = () => page.send('starpost:screen', win.isFullScreen());
+  ipcMain.on('starpost:toggle', event => { if (trusted(event)) toggle(); });
+  ipcMain.on('starpost:quit', event => { if (trusted(event)) app.quit(); });
   page.on('before-input-event', (event, input) => {
-    if (input.type !== 'keyDown' || input.isAutoRepeat) return
-    if (input.key === 'F11' || (input.alt && input.key === 'Enter')) {
-      event.preventDefault()
-      // 与游戏内的全屏按钮共享标准全屏状态。
-      page.executeJavaScript(
-        'document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()',
-        true
-      ).catch(() => {})
-    } else if (input.alt && input.key === 'F4') {
-      event.preventDefault()
-      win.close()
-    }
-  })
-  win.on('closed', () => { win = null })
-  await win.loadURL(gameURL)
+    if (input.key !== 'F11') return;
+    event.preventDefault();
+    if (input.type === 'keyDown' && !input.isAutoRepeat) toggle();
+  });
+  win.on('enter-full-screen', notify);
+  win.on('leave-full-screen', notify);
+  win.once('ready-to-show', () => win.show());
+  await win.loadURL(home);
+  notify();
 }
 
 if (!app.requestSingleInstanceLock()) {
-  app.quit()
+  app.quit();
 } else {
   app.on('second-instance', () => {
-    if (!win) return
-    if (win.isMinimized()) win.restore()
-    win.focus()
-  })
-  app.on('window-all-closed', () => app.quit())
-  app.whenReady().then(start).catch(error => {
-    console.error('游戏启动失败', error)
-    app.quit()
-  })
+    if (!win || win.isDestroyed()) return;
+    if (win.isMinimized()) win.restore();
+    win.focus();
+  });
+  app.on('window-all-closed', () => app.quit());
+  app.whenReady().then(start).catch(() => {
+    dialog.showErrorBox('星星小邮差', '游戏未能启动，请将整个压缩包解压到新文件夹后重新打开。');
+    app.quit();
+  });
 }

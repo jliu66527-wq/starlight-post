@@ -1,0 +1,8 @@
+{
+  "name": "starpost",
+  "productName": "StarPost",
+  "version": "0.1.0",
+  "private": true,
+  "description": "星星小邮差",
+  "main": "main.cjs"
+}
